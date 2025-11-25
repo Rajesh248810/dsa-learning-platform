@@ -1,0 +1,1190 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AlgoLive - DSA Platform</title>
+
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+
+    <!-- Firebase SDKs -->
+    <script type="module">
+        import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js';
+        import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js';
+        import { getFirestore, collection, doc, getDoc, getDocs, setDoc, onSnapshot, updateDoc, serverTimestamp, query, orderBy, deleteDoc, addDoc, where } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
+
+        // Expose Firebase functions to global scope for the App to use
+        window.Firebase = {
+            initializeApp, getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken,
+            getFirestore, collection, doc, getDoc, getDocs, setDoc, onSnapshot, updateDoc,
+            serverTimestamp, query, orderBy, deleteDoc, addDoc, where
+        };
+
+        // Initialize App after modules load
+        window.dispatchEvent(new Event('firebase-ready'));
+    </script>
+
+    <style>
+        /* Custom Scrollbar */
+        ::-webkit-scrollbar {
+            width: 8px;
+            height: 8px;
+        }
+
+        ::-webkit-scrollbar-track {
+            background: #0f172a;
+        }
+
+        ::-webkit-scrollbar-thumb {
+            background: #334155;
+            border-radius: 4px;
+        }
+
+        ::-webkit-scrollbar-thumb:hover {
+            background: #475569;
+        }
+
+        .animate-slide-up {
+            animation: slideUp 0.3s ease-out forwards;
+        }
+
+        @keyframes slideUp {
+            from {
+                transform: translateY(100%);
+                opacity: 0;
+            }
+
+            to {
+                transform: translateY(0);
+                opacity: 1;
+            }
+        }
+
+        .animate-fade-in {
+            animation: fadeIn 0.2s ease-out forwards;
+        }
+
+        @keyframes fadeIn {
+            from {
+                opacity: 0;
+            }
+
+            to {
+                opacity: 1;
+            }
+        }
+
+        .split-pane-h {
+            display: flex;
+            height: 100%;
+            overflow: hidden;
+        }
+
+        .gutter-h {
+            width: 4px;
+            background: #1e293b;
+            cursor: col-resize;
+            transition: background 0.2s;
+            z-index: 10;
+        }
+
+        .gutter-h:hover,
+        .gutter-h.active {
+            background: #3b82f6;
+        }
+    </style>
+</head>
+
+<body class="bg-slate-950 text-slate-200 font-sans h-screen overflow-hidden flex flex-col selection:bg-blue-500/30">
+
+    <!-- App Root -->
+    <div id="app" class="h-full w-full flex flex-col">
+        <div class="h-full flex items-center justify-center text-blue-500 animate-pulse font-mono">
+            Initializing Core Systems...
+        </div>
+    </div>
+
+    <!-- Main Script -->
+    <script>
+        // --- Configuration ---
+        const firebaseConfig = {
+            apiKey: "AIzaSyBspfcT0g16yR23nzhTHv_k2IjgDWt8zKQ",
+            authDomain: "dsa-learning-app-c308f.firebaseapp.com",
+            projectId: "dsa-learning-app-c308f",
+            storageBucket: "dsa-learning-app-c308f.firebasestorage.app",
+            messagingSenderId: "1019877191310",
+            appId: "1:1019877191310:web:791f3e1c8ace96699123df"
+        };
+
+        const APP_ID = 'dsa-platform-live-v1';
+
+        const SUPPORTED_LANGUAGES = [
+            { id: 'javascript', name: 'JavaScript' },
+            { id: 'python', name: 'Python' },
+            { id: 'java', name: 'Java' },
+            { id: 'cpp', name: 'C++' }
+        ];
+
+        const DEFAULT_TEMPLATES = {
+            javascript: `// JavaScript Solution\nconsole.log("Hello JS");`,
+            python: `# Python Solution\nprint("Hello Python")`,
+            java: `// Java Solution\npublic class Main {\n    public static void main(String[] args) {\n        System.out.println("Hello Java");\n    }\n}`,
+            cpp: `// C++ Solution\n#include <iostream>\n\nint main() {\n    std::cout << "Hello C++" << std::endl;\n    return 0;\n}`
+        };
+
+        // --- Global Store ---
+        const Store = {
+            user: null,
+            account: null,
+            view: 'login', // login, dashboard, chapter, admin_users
+            profileOpen: false,
+
+            // Data
+            courses: [],
+            activeCourseId: null,
+            activeChapter: null, // basic info
+            activeChapterContent: null, // full content doc
+            usersList: [],
+
+            // Editor
+            currentLanguage: 'javascript',
+            editorCode: '',
+            notes: '',
+            output: null,
+            isRunning: false,
+            adminPreviewMode: false,
+
+            // UI
+            maximizedPanel: 'none',
+            toasts: [],
+            modals: {
+                active: null,
+                data: null
+            },
+
+            // Temp Inputs (kept here to persist across renders)
+            inputs: {
+                loginEmail: '', loginPass: '',
+                newCourseTitle: '', newCourseDesc: '',
+                newModuleTitle: '', newChapterTitle: '',
+                newUserEmail: '', newUserPass: '',
+                // Generic edit inputs
+                editTitle: '', editPass: '', editRole: 'user'
+            }
+        };
+
+        // --- Application Logic ---
+        const App = {
+            db: null,
+            auth: null,
+
+            init: async () => {
+                const { initializeApp, getAuth, getFirestore, signInAnonymously, signInWithCustomToken, onAuthStateChanged, doc, getDoc, collection, serverTimestamp, setDoc } = window.Firebase;
+
+                const app = initializeApp(firebaseConfig);
+                App.auth = getAuth(app);
+                App.db = getFirestore(app);
+
+                // Auth Flow
+                try {
+                    if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                        await signInWithCustomToken(App.auth, __initial_auth_token);
+                    } else {
+                        await signInAnonymously(App.auth);
+                    }
+                } catch (e) {
+                    console.warn("Auth Fallback", e);
+                    await signInAnonymously(App.auth);
+                }
+
+                // Listen to Auth
+                onAuthStateChanged(App.auth, async (u) => {
+                    Store.user = u;
+                    if (u) {
+                        const storedUid = localStorage.getItem('dsa_user_id');
+                        if (storedUid) {
+                            await App.restoreSession(storedUid);
+                        }
+
+                        const adminRef = doc(collection(App.db, 'artifacts', APP_ID, 'public', 'data', 'accounts'), 'admin-account');
+                        getDoc(adminRef).then(snap => {
+                            if (!snap.exists()) {
+                                setDoc(adminRef, { email: 'admin@admin.com', password: 'admin123', role: 'admin', createdAt: serverTimestamp() });
+                            }
+                        });
+                    }
+                    App.render();
+                });
+            },
+
+            restoreSession: async (uid) => {
+                const { doc, getDoc } = window.Firebase;
+                try {
+                    const userDoc = await getDoc(doc(App.db, 'artifacts', APP_ID, 'public', 'data', 'accounts', uid));
+                    if (userDoc.exists()) {
+                        Store.account = { id: userDoc.id, ...userDoc.data() };
+                        Store.view = 'dashboard';
+                        App.setupListeners();
+                        App.showToast('Session restored', 'success');
+                    }
+                } catch (e) { console.error(e); }
+            },
+
+            setupListeners: () => {
+                const { collection, query, orderBy, onSnapshot, doc } = window.Firebase;
+
+                const qCourses = query(collection(App.db, 'artifacts', APP_ID, 'public', 'data', 'courses'), orderBy('createdAt', 'desc'));
+                onSnapshot(qCourses, (snapshot) => {
+                    Store.courses = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+                    App.render();
+                });
+
+                if (Store.account?.role === 'admin') {
+                    const qUsers = query(collection(App.db, 'artifacts', APP_ID, 'public', 'data', 'accounts'), orderBy('createdAt', 'desc'));
+                    onSnapshot(qUsers, (snap) => {
+                        Store.usersList = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+                        if (Store.view === 'admin_users') App.render();
+                    });
+                }
+            },
+
+            setupChapterListener: (chapterId) => {
+                const { doc, onSnapshot } = window.Firebase;
+                Store.editorCode = '';
+                Store.activeChapterContent = null;
+
+                if (App.chapterUnsub) App.chapterUnsub();
+
+                App.chapterUnsub = onSnapshot(doc(App.db, 'artifacts', APP_ID, 'public', 'data', 'chapters', chapterId), (docSnap) => {
+                    if (docSnap.exists()) {
+                        const data = docSnap.data();
+                        Store.activeChapterContent = data;
+                        if (!Store.editorCode || Object.values(DEFAULT_TEMPLATES).includes(Store.editorCode)) {
+                            Store.editorCode = data.templates?.[Store.currentLanguage] || DEFAULT_TEMPLATES[Store.currentLanguage];
+                        }
+                        App.render();
+                    } else {
+                        App.showToast('Chapter deleted', 'error');
+                        Store.activeChapter = null;
+                        Store.view = 'dashboard';
+                        App.render();
+                    }
+                });
+            },
+
+            // --- Actions ---
+            login: async (email, pass) => {
+                const { collection, query, where, getDocs } = window.Firebase;
+                try {
+                    const q = query(collection(App.db, 'artifacts', APP_ID, 'public', 'data', 'accounts'), where('email', '==', email));
+                    const snapshot = await getDocs(q);
+                    let found = null;
+                    snapshot.forEach(d => { if (d.data().password === pass) found = { id: d.id, ...d.data() }; });
+
+                    if (found) {
+                        Store.account = found;
+                        localStorage.setItem('dsa_user_id', found.id);
+                        Store.view = 'dashboard';
+                        App.setupListeners();
+                        App.showToast(`Welcome, ${found.role}`, 'success');
+                    } else {
+                        App.showToast('Invalid credentials', 'error');
+                    }
+                } catch (e) { App.showToast('Login Error', 'error'); }
+                App.render();
+            },
+
+            logout: () => {
+                Store.account = null;
+                Store.view = 'login';
+                localStorage.removeItem('dsa_user_id');
+                Store.user = null;
+                if (App.chapterUnsub) App.chapterUnsub();
+                App.render();
+            },
+
+            navigateToChapter: (courseId, chapter) => {
+                Store.activeCourseId = courseId;
+                Store.activeChapter = chapter;
+                Store.view = 'chapter';
+                Store.maximizedPanel = 'none';
+                Store.output = null;
+                Store.notes = '';
+                App.setupChapterListener(chapter.id);
+                App.render();
+            },
+
+            runCode: async () => {
+                Store.isRunning = true;
+                Store.output = null;
+                App.render();
+
+                const domCode = document.getElementById('code-editor-textarea')?.value;
+                if (domCode) Store.editorCode = domCode;
+
+                setTimeout(async () => {
+                    try {
+                        if (Store.currentLanguage === 'javascript') {
+                            let logs = [];
+                            const originalLog = console.log;
+                            console.log = (...args) => logs.push(args.join(' '));
+                            try {
+                                new Function(Store.editorCode)();
+                            } catch (e) { throw e; } finally { console.log = originalLog; }
+                            Store.output = { text: logs.length > 0 ? logs.join('\n') : 'Done (No Output)', isError: false };
+                        } else {
+                            // Improved Mock Execution for Demo
+                            let outputText = "";
+                            const code = Store.editorCode;
+
+                            // Simple regex-based output simulation for common print statements
+                            if (Store.currentLanguage === 'python') {
+                                const prints = [...code.matchAll(/print\s*\((["'])(.*?)\1\)/g)];
+                                if (prints.length > 0) {
+                                    outputText = prints.map(m => m[2]).join('\n');
+                                } else {
+                                    outputText = "[Mock Output] Python code executed successfully.\n(Note: This is a demo environment. Only simple print() statements are parsed.)";
+                                }
+                            } else if (Store.currentLanguage === 'java') {
+                                const prints = [...code.matchAll(/System\.out\.println\s*\((["'])(.*?)\1\)/g)];
+                                if (prints.length > 0) {
+                                    outputText = prints.map(m => m[2]).join('\n');
+                                } else {
+                                    outputText = "[Mock Output] Java code executed successfully.";
+                                }
+                            } else if (Store.currentLanguage === 'cpp') {
+                                const prints = [...code.matchAll(/(?:std::)?cout\s*<<\s*(["'])(.*?)\1/g)];
+                                if (prints.length > 0) {
+                                    outputText = prints.map(m => m[2]).join('\n');
+                                } else {
+                                    outputText = "[Mock Output] C++ code executed successfully.";
+                                }
+                            }
+
+                            Store.output = { text: outputText, isError: false };
+                        }
+
+                        if (Store.user && Store.activeChapter) {
+                            const { doc, setDoc, serverTimestamp } = window.Firebase;
+                            await setDoc(doc(App.db, 'artifacts', APP_ID, 'users', Store.user.uid, 'progress', Store.activeChapter.id), {
+                                completed: true, timestamp: serverTimestamp()
+                            }, { merge: true });
+                        }
+
+                    } catch (e) {
+                        Store.output = { text: e.message, isError: true };
+                    }
+                    Store.isRunning = false;
+                    App.render();
+                }, 800);
+            },
+
+            loadCodeToEditor: (encodedCode) => {
+                const code = decodeURIComponent(encodedCode);
+                Store.editorCode = code;
+                Store.maximizedPanel = 'code'; // Optional: Auto-focus code editor
+                App.showToast('Code snippet loaded!', 'info');
+                App.render();
+            },
+
+            // --- Admin Content Management ---
+
+            createCourse: async () => {
+                if (!Store.inputs.newCourseTitle) return;
+                const { addDoc, collection, serverTimestamp } = window.Firebase;
+                await addDoc(collection(App.db, 'artifacts', APP_ID, 'public', 'data', 'courses'), {
+                    title: Store.inputs.newCourseTitle, description: Store.inputs.newCourseDesc, modules: [], createdAt: serverTimestamp()
+                });
+                Store.inputs.newCourseTitle = ''; Store.inputs.newCourseDesc = '';
+                App.showToast('Course Created', 'success');
+                App.render();
+            },
+
+            createModule: async (courseId) => {
+                if (!Store.inputs.newModuleTitle) return;
+                const { doc, updateDoc } = window.Firebase;
+                const course = Store.courses.find(c => c.id === courseId);
+                const newMod = { id: `mod-${Date.now()}`, title: Store.inputs.newModuleTitle, chapters: [] };
+                await updateDoc(doc(App.db, 'artifacts', APP_ID, 'public', 'data', 'courses', courseId), {
+                    modules: [...(course.modules || []), newMod]
+                });
+                Store.inputs.newModuleTitle = '';
+                App.showToast('Module Added', 'success');
+            },
+
+            createChapter: async (courseId, modId) => {
+                if (!Store.inputs.newChapterTitle) return;
+                const { doc, updateDoc, setDoc, serverTimestamp } = window.Firebase;
+                const newChId = `ch-${Date.now()}`;
+
+                await setDoc(doc(App.db, 'artifacts', APP_ID, 'public', 'data', 'chapters', newChId), {
+                    title: Store.inputs.newChapterTitle, content: '### New Chapter', templates: DEFAULT_TEMPLATES, lastUpdated: serverTimestamp()
+                });
+
+                const course = Store.courses.find(c => c.id === courseId);
+                const updatedMods = course.modules.map(m => {
+                    if (m.id === modId) return { ...m, chapters: [...(m.chapters || []), { id: newChId, title: Store.inputs.newChapterTitle }] };
+                    return m;
+                });
+                await updateDoc(doc(App.db, 'artifacts', APP_ID, 'public', 'data', 'courses', courseId), { modules: updatedMods });
+
+                Store.inputs.newChapterTitle = '';
+                App.showToast('Chapter Created', 'success');
+            },
+
+            saveContent: async () => {
+                // Check active input (could be full screen or split pane)
+                const domContent = document.getElementById('content-editor-textarea')?.value || document.getElementById('content-editor-fullscreen')?.value;
+                if (domContent) Store.activeChapterContent.content = domContent;
+
+                const { doc, updateDoc, serverTimestamp } = window.Firebase;
+                const updatedTemplates = { ...(Store.activeChapterContent.templates || DEFAULT_TEMPLATES), [Store.currentLanguage]: Store.editorCode };
+
+                const updateData = {
+                    content: Store.activeChapterContent.content,
+                    templates: updatedTemplates,
+                    lastUpdated: serverTimestamp()
+                };
+
+                // Save assets if they exist
+                if (Store.activeChapterContent.assets) {
+                    updateData.assets = Store.activeChapterContent.assets;
+                }
+
+                await updateDoc(doc(App.db, 'artifacts', APP_ID, 'public', 'data', 'chapters', Store.activeChapter.id), updateData);
+                App.showToast('Content Saved', 'success');
+            },
+
+            // --- Content Editor Helpers (Toolbar) ---
+            insertContent: (textToInsert) => {
+                const textarea = document.getElementById('content-editor-textarea');
+                if (!textarea) return;
+
+                const start = textarea.selectionStart;
+                const end = textarea.selectionEnd;
+                const text = textarea.value;
+                const newText = text.substring(0, start) + textToInsert + text.substring(end);
+
+                // Update State
+                Store.activeChapterContent.content = newText;
+
+                // Update DOM immediately to maintain focus logic roughly
+                textarea.value = newText;
+                textarea.focus();
+                textarea.selectionStart = textarea.selectionEnd = start + textToInsert.length;
+            },
+
+            uploadImage: (input) => {
+                const file = input.files?.[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onloadend = () => {
+                    const base64 = reader.result;
+                    // Initialize assets map if it doesn't exist
+                    if (!Store.activeChapterContent.assets) Store.activeChapterContent.assets = {};
+
+                    // Create a safe key from filename
+                    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+                    Store.activeChapterContent.assets[safeName] = base64;
+
+                    // Insert short reference instead of full base64
+                    App.insertContent(`\n![${file.name}](asset:${safeName})\n`);
+
+                    // Clear input
+                    input.value = '';
+                };
+                reader.readAsDataURL(file);
+            },
+
+            // --- Modal Logic & Updates ---
+            openModal: (type, data = null) => {
+                Store.modals.active = type;
+                Store.modals.data = data;
+                if (data) {
+                    if (type === 'editCourse') Store.inputs.editTitle = data.title;
+                    if (type === 'editModule') Store.inputs.editTitle = data.title;
+                    if (type === 'editChapter') Store.inputs.editTitle = data.title;
+                    if (type === 'editUser') { Store.inputs.editRole = data.role; Store.inputs.editPass = ''; }
+                }
+                App.render();
+            },
+
+            closeModal: () => {
+                Store.modals.active = null;
+                Store.modals.data = null;
+                App.render();
+            },
+
+            updateCourse: async () => {
+                const { doc, updateDoc } = window.Firebase;
+                await updateDoc(doc(App.db, 'artifacts', APP_ID, 'public', 'data', 'courses', Store.modals.data.id), {
+                    title: Store.inputs.editTitle
+                });
+                App.closeModal();
+                App.showToast('Course Updated', 'success');
+            },
+
+            updateModule: async () => {
+                const { doc, updateDoc } = window.Firebase;
+                const courseId = Store.modals.data.courseId;
+                const modId = Store.modals.data.moduleId;
+                const course = Store.courses.find(c => c.id === courseId);
+
+                const updatedModules = course.modules.map(m => m.id === modId ? { ...m, title: Store.inputs.editTitle } : m);
+                await updateDoc(doc(App.db, 'artifacts', APP_ID, 'public', 'data', 'courses', courseId), { modules: updatedModules });
+
+                App.closeModal();
+                App.showToast('Module Updated', 'success');
+            },
+
+            updateChapter: async () => {
+                const { doc, updateDoc, setDoc } = window.Firebase;
+                const { courseId, moduleId, chapterId } = Store.modals.data;
+
+                // 1. Update structure
+                const course = Store.courses.find(c => c.id === courseId);
+                const updatedModules = course.modules.map(m => {
+                    if (m.id === moduleId) {
+                        return { ...m, chapters: m.chapters.map(c => c.id === chapterId ? { ...c, title: Store.inputs.editTitle } : c) };
+                    }
+                    return m;
+                });
+                await updateDoc(doc(App.db, 'artifacts', APP_ID, 'public', 'data', 'courses', courseId), { modules: updatedModules });
+
+                // 2. Update content doc
+                await setDoc(doc(App.db, 'artifacts', APP_ID, 'public', 'data', 'chapters', chapterId), { title: Store.inputs.editTitle }, { merge: true });
+
+                App.closeModal();
+                App.showToast('Chapter Updated', 'success');
+            },
+
+            deleteModule: async (courseId, modId) => {
+                if (!confirm("Delete module and all its chapters?")) return;
+                const { doc, updateDoc } = window.Firebase;
+                const course = Store.courses.find(c => c.id === courseId);
+                const updatedModules = course.modules.filter(m => m.id !== modId);
+                await updateDoc(doc(App.db, 'artifacts', APP_ID, 'public', 'data', 'courses', courseId), { modules: updatedModules });
+                App.showToast('Module Deleted', 'success');
+            },
+
+            deleteChapter: async (courseId, modId, chId) => {
+                if (!confirm("Delete this chapter?")) return;
+                const { doc, updateDoc, deleteDoc } = window.Firebase;
+                const course = Store.courses.find(c => c.id === courseId);
+                const updatedModules = course.modules.map(m => {
+                    if (m.id === modId) return { ...m, chapters: m.chapters.filter(c => c.id !== chId) };
+                    return m;
+                });
+                await updateDoc(doc(App.db, 'artifacts', APP_ID, 'public', 'data', 'courses', courseId), { modules: updatedModules });
+                await deleteDoc(doc(App.db, 'artifacts', APP_ID, 'public', 'data', 'chapters', chId));
+                App.showToast('Chapter Deleted', 'success');
+            },
+
+            // --- User Management Actions ---
+            createUser: async () => {
+                const { addDoc, collection, serverTimestamp } = window.Firebase;
+                await addDoc(collection(App.db, 'artifacts', APP_ID, 'public', 'data', 'accounts'), {
+                    email: Store.inputs.newUserEmail, password: Store.inputs.newUserPass, role: 'user', createdAt: serverTimestamp()
+                });
+                Store.inputs.newUserEmail = ''; Store.inputs.newUserPass = '';
+                App.closeModal();
+                App.showToast('User Created', 'success');
+            },
+
+            updateUser: async () => {
+                const { doc, updateDoc } = window.Firebase;
+                const updates = { role: Store.inputs.editRole };
+                if (Store.inputs.editPass) updates.password = Store.inputs.editPass;
+                await updateDoc(doc(App.db, 'artifacts', APP_ID, 'public', 'data', 'accounts', Store.modals.data.id), updates);
+                App.closeModal();
+                App.showToast('User Updated', 'success');
+            },
+
+            changePassword: async () => {
+                if (!Store.inputs.editPass) return;
+                const { doc, updateDoc } = window.Firebase;
+                await updateDoc(doc(App.db, 'artifacts', APP_ID, 'public', 'data', 'accounts', Store.account.id), { password: Store.inputs.editPass });
+                App.closeModal();
+                App.showToast('Password Changed', 'success');
+            },
+
+            // UI Utilities
+            showToast: (msg, type) => {
+                const id = Date.now();
+                Store.toasts.push({ id, msg, type });
+                App.render();
+                setTimeout(() => {
+                    Store.toasts = Store.toasts.filter(t => t.id !== id);
+                    App.render();
+                }, 5000);
+            },
+
+            toggleMaximize: (panel) => {
+                Store.maximizedPanel = Store.maximizedPanel === panel ? 'none' : panel;
+                App.render();
+            },
+
+            updateInput: (key, val) => {
+                Store.inputs[key] = val;
+            },
+
+            // --- RENDER ENGINE ---
+            render: () => {
+                const app = document.getElementById('app');
+                if (Store.view === 'login') {
+                    app.innerHTML = App.Templates.Login();
+                } else {
+                    app.innerHTML = `
+                        ${App.Templates.Header()}
+                        <main class="flex-1 overflow-hidden relative flex flex-col">
+                            ${Store.view === 'dashboard' ? App.Templates.Dashboard() : ''}
+                            ${Store.view === 'admin_users' ? App.Templates.AdminUsers() : ''}
+                            ${Store.view === 'chapter' ? App.Templates.ChapterView() : ''}
+                        </main>
+                        ${App.Templates.Toasts()}
+                        ${App.Templates.Modals()}
+                    `;
+
+                    if (Store.view === 'chapter') App.initSplitPane();
+                    if (Store.view === 'chapter') App.initCanvas();
+                }
+                lucide.createIcons();
+            },
+
+            initSplitPane: () => {
+                const gutter = document.getElementById('gutter');
+                const left = document.getElementById('split-left');
+                const right = document.getElementById('split-right');
+                if (!gutter) return;
+
+                let isDragging = false;
+                gutter.addEventListener('mousedown', () => { isDragging = true; gutter.classList.add('active'); });
+                document.addEventListener('mouseup', () => { isDragging = false; gutter.classList.remove('active'); });
+                document.addEventListener('mousemove', (e) => {
+                    if (!isDragging) return;
+                    const container = gutter.parentElement;
+                    const rect = container.getBoundingClientRect();
+                    const x = ((e.clientX - rect.left) / rect.width) * 100;
+                    if (x > 20 && x < 80) {
+                        left.style.width = `${x}%`;
+                        right.style.width = `${100 - x}%`;
+                    }
+                });
+            },
+
+            initCanvas: () => {
+                const canvas = document.getElementById('whiteboard');
+                if (!canvas) return;
+                const ctx = canvas.getContext('2d');
+                let isDrawing = false;
+
+                const resize = () => {
+                    const rect = canvas.parentElement.getBoundingClientRect();
+                    canvas.width = rect.width;
+                    canvas.height = rect.height;
+                    ctx.lineCap = 'round';
+                    ctx.lineJoin = 'round';
+                    ctx.lineWidth = 2;
+                    ctx.strokeStyle = document.getElementById('canvas-color')?.value || '#fff';
+                };
+                resize();
+                window.addEventListener('resize', resize);
+
+                canvas.addEventListener('mousedown', (e) => {
+                    isDrawing = true;
+                    ctx.beginPath();
+                    ctx.moveTo(e.offsetX, e.offsetY);
+                });
+                canvas.addEventListener('mousemove', (e) => {
+                    if (!isDrawing) return;
+                    ctx.lineTo(e.offsetX, e.offsetY);
+                    ctx.stroke();
+                });
+                const stop = () => { if (isDrawing) ctx.closePath(); isDrawing = false; };
+                canvas.addEventListener('mouseup', stop);
+                canvas.addEventListener('mouseleave', stop);
+
+                window.clearCanvas = () => ctx.clearRect(0, 0, canvas.width, canvas.height);
+                window.updateColor = (c) => ctx.strokeStyle = c;
+            },
+
+            // --- Templates ---
+            Templates: {
+                Login: () => `
+                    <div class="h-full w-full flex items-center justify-center p-4">
+                        <div class="bg-slate-900 border border-slate-800 p-8 rounded-2xl w-full max-w-md shadow-2xl shadow-blue-900/20">
+                            <div class="flex flex-col items-center mb-8">
+                                <div class="h-14 w-14 bg-blue-600 rounded-xl flex items-center justify-center shadow-lg shadow-blue-500/20 mb-4">
+                                    <i data-lucide="cpu" class="text-white h-9 w-9"></i>
+                                </div>
+                                <h1 class="text-2xl font-bold text-white">AlgoLive</h1>
+                                <p class="text-slate-400 text-sm">Sign in to continue learning</p>
+                            </div>
+                            <div class="space-y-4">
+                                <div>
+                                    <label class="text-xs font-bold text-slate-400 uppercase">Email Address</label>
+                                    <input type="text" oninput="App.updateInput('loginEmail', this.value)" value="${Store.inputs.loginEmail}" class="w-full bg-slate-950 border border-slate-700 rounded p-2 text-white focus:border-blue-500 outline-none mt-1" placeholder="user@algolive.com">
+                                </div>
+                                <div>
+                                    <label class="text-xs font-bold text-slate-400 uppercase">Password</label>
+                                    <input type="password" oninput="App.updateInput('loginPass', this.value)" value="${Store.inputs.loginPass}" class="w-full bg-slate-950 border border-slate-700 rounded p-2 text-white focus:border-blue-500 outline-none mt-1" placeholder="••••••••">
+                                </div>
+                                <button onclick="App.login(Store.inputs.loginEmail, Store.inputs.loginPass)" class="w-full bg-blue-600 hover:bg-blue-700 text-white py-2 rounded font-medium transition-colors">Sign In</button>
+                            </div>
+                            <div class="mt-6 text-center text-xs text-slate-500">Demo: admin@admin.com / admin123</div>
+                        </div>
+                    </div>
+                `,
+
+                Header: () => `
+                    <header class="h-14 bg-slate-900 border-b border-slate-800 flex items-center justify-between px-4 shrink-0 z-20">
+                        <div class="flex items-center gap-6">
+                            <div class="flex items-center gap-2 cursor-pointer hover:opacity-80" onclick="Store.view='dashboard'; Store.activeChapter=null; App.render()">
+                                <div class="bg-blue-600 p-1 rounded"><i data-lucide="cpu" class="text-white w-4 h-4"></i></div>
+                                <span class="font-bold text-lg tracking-tight">AlgoLive</span>
+                                ${Store.account?.role === 'admin' ? '<span class="text-[10px] bg-purple-600 text-white px-2 rounded-full py-0.5">ADMIN</span>' : ''}
+                            </div>
+                            ${Store.activeChapter ? `
+                                <div class="hidden md:flex items-center text-sm text-slate-400">
+                                    <span class="hover:text-white cursor-pointer" onclick="Store.view='dashboard'; Store.activeChapter=null; App.render()">${Store.courses.find(c => c.id === Store.activeCourseId)?.title || 'Course'}</span>
+                                    <i data-lucide="chevron-right" class="mx-2 w-3 h-3"></i>
+                                    <span class="text-white font-medium">${Store.activeChapter.title}</span>
+                                    ${Store.account?.role === 'admin' ? '<span class="ml-2 text-emerald-400 flex items-center gap-1 text-xs animate-pulse"><i data-lucide="cloud-lightning" class="w-3 h-3"></i> Live Sync</span>' : ''}
+                                </div>
+                            ` : ''}
+                        </div>
+                        <div class="flex items-center gap-4">
+                             ${Store.account?.role === 'admin' && !Store.activeChapter ? `
+                                <button onclick="Store.view = Store.view === 'admin_users' ? 'dashboard' : 'admin_users'; App.render()" class="text-xs border border-slate-700 px-3 py-1.5 rounded hover:bg-slate-800 flex items-center gap-2 text-slate-300">
+                                    ${Store.view === 'admin_users' ? '<i data-lucide="book-open" class="w-3 h-3"></i> Courses' : '<i data-lucide="users" class="w-3 h-3"></i> Manage Users'}
+                                </button>
+                             ` : ''}
+                             <div class="relative">
+                                <div class="flex items-center gap-2 cursor-pointer p-1 hover:bg-slate-800 rounded" onclick="Store.profileOpen = !Store.profileOpen; App.render()">
+                                    <div class="h-8 w-8 rounded-full bg-gradient-to-tr from-blue-500 to-purple-600 flex items-center justify-center text-xs font-bold text-white">
+                                        ${Store.account?.email?.[0]?.toUpperCase() || 'U'}
+                                    </div>
+                                    <i data-lucide="chevron-down" class="text-slate-400 w-3 h-3 transition-transform ${Store.profileOpen ? 'rotate-180' : ''}"></i>
+                                </div>
+                                ${Store.profileOpen ? `
+                                    <div class="fixed inset-0 z-40" onclick="Store.profileOpen=false; App.render()"></div>
+                                    <div class="absolute right-0 mt-2 w-56 bg-slate-900 border border-slate-700 rounded-lg shadow-xl z-50 py-1 animate-fade-in">
+                                        <div class="px-4 py-3 border-b border-slate-800">
+                                            <p class="text-sm font-bold text-white truncate">${Store.account?.email}</p>
+                                            <p class="text-xs text-slate-400 capitalize">${Store.account?.role}</p>
+                                        </div>
+                                        <button onclick="App.openModal('changePass')" class="w-full text-left px-4 py-2 text-sm hover:bg-slate-800 flex items-center gap-2"><i data-lucide="settings" class="w-3 h-3"></i> Settings</button>
+                                        <button onclick="App.logout()" class="w-full text-left px-4 py-2 text-sm hover:bg-slate-800 flex items-center gap-2 text-red-400"><i data-lucide="log-out" class="w-3 h-3"></i> Sign Out</button>
+                                    </div>
+                                ` : ''}
+                             </div>
+                        </div>
+                    </header>
+                `,
+
+                Dashboard: () => `
+                    <div class="p-8 max-w-6xl mx-auto w-full h-full overflow-y-auto pb-20">
+                        ${Store.account?.role === 'admin' ? `
+                            <div class="bg-slate-900 p-6 rounded-xl border border-slate-800 mb-8">
+                                <h2 class="text-lg font-bold text-white mb-4 flex items-center gap-2"><i data-lucide="plus" class="text-blue-500 w-4 h-4"></i> Create New Course</h2>
+                                <div class="flex gap-4 items-end">
+                                    <div class="flex-1">
+                                        <label class="text-xs font-bold text-slate-400 uppercase">Title</label>
+                                        <input oninput="App.updateInput('newCourseTitle', this.value)" value="${Store.inputs.newCourseTitle}" class="w-full bg-slate-950 border border-slate-700 rounded p-2 text-white text-sm" placeholder="Course Title">
+                                    </div>
+                                    <div class="flex-[2]">
+                                        <label class="text-xs font-bold text-slate-400 uppercase">Description</label>
+                                        <input oninput="App.updateInput('newCourseDesc', this.value)" value="${Store.inputs.newCourseDesc}" class="w-full bg-slate-950 border border-slate-700 rounded p-2 text-white text-sm" placeholder="Short Description">
+                                    </div>
+                                    <button onclick="App.createCourse()" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded text-sm font-medium">Create</button>
+                                </div>
+                            </div>
+                        ` : `
+                            <h1 class="text-3xl font-bold text-white mb-2">Learning Modules</h1>
+                            <p class="text-slate-400 mb-8">Select a course to start coding.</p>
+                        `}
+                        
+                        <div class="grid grid-cols-1 gap-6">
+                            ${Store.courses.map(course => `
+                                <div class="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+                                    <div class="p-4 border-b border-slate-800 bg-slate-800/50 flex justify-between items-center">
+                                        <div>
+                                            <h3 class="text-xl font-semibold text-white flex items-center gap-2">
+                                                ${course.title}
+                                                ${Store.account.role === 'admin' ? `
+                                                    <button onclick='App.openModal("editCourse", ${JSON.stringify(course)})' class="text-slate-500 hover:text-blue-400 p-1 rounded hover:bg-slate-700 ml-2"><i data-lucide="pencil" class="w-3 h-3"></i></button>
+                                                `: ''}
+                                            </h3>
+                                            <p class="text-xs text-slate-400">${course.description}</p>
+                                        </div>
+                                    </div>
+                                    <div class="p-4">
+                                        ${(course.modules || []).map(mod => `
+                                            <div class="mb-6 last:mb-0">
+                                                <div class="flex justify-between items-center mb-3">
+                                                    <h4 class="text-sm font-bold text-blue-400 uppercase tracking-wider flex items-center gap-2">
+                                                        <i data-lucide="folder" class="w-3 h-3"></i> ${mod.title}
+                                                        ${Store.account.role === 'admin' ? `
+                                                            <button onclick='App.openModal("editModule", {courseId: "${course.id}", moduleId: "${mod.id}", title: "${mod.title}"})' class="text-slate-500 hover:text-white p-1 rounded hover:bg-slate-700"><i data-lucide="pencil" class="w-3 h-3"></i></button>
+                                                            <button onclick='App.deleteModule("${course.id}", "${mod.id}")' class="text-slate-500 hover:text-red-400 p-1 rounded hover:bg-slate-700"><i data-lucide="trash-2" class="w-3 h-3"></i></button>
+                                                        ` : ''}
+                                                    </h4>
+                                                </div>
+                                                <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                                                    ${(mod.chapters || []).map(ch => `
+                                                        <div onclick='App.navigateToChapter("${course.id}", ${JSON.stringify(ch)})' class="flex items-center justify-between p-3 bg-slate-950 border border-slate-800 hover:border-blue-500 rounded-lg cursor-pointer group transition-all">
+                                                            <div class="flex items-center gap-3 truncate">
+                                                                <i data-lucide="file-text" class="text-slate-500 group-hover:text-white w-4 h-4 shrink-0"></i>
+                                                                <span class="text-sm text-slate-300 group-hover:text-white truncate">${ch.title}</span>
+                                                            </div>
+                                                            <div class="flex items-center gap-2">
+                                                                ${Store.account.role === 'admin' ? `
+                                                                    <button onclick='event.stopPropagation(); App.openModal("editChapter", {courseId: "${course.id}", moduleId: "${mod.id}", chapterId: "${ch.id}", title: "${ch.title}"})' class="p-1 hover:bg-slate-800 rounded text-slate-600 hover:text-blue-400"><i data-lucide="pencil" class="w-3 h-3"></i></button>
+                                                                    <button onclick='event.stopPropagation(); App.deleteChapter("${course.id}", "${mod.id}", "${ch.id}")' class="p-1 hover:bg-slate-800 rounded text-slate-600 hover:text-red-400"><i data-lucide="trash-2" class="w-3 h-3"></i></button>
+                                                                ` : ''}
+                                                                <i data-lucide="play" class="w-3 h-3 text-blue-400 opacity-0 group-hover:opacity-100"></i>
+                                                            </div>
+                                                        </div>
+                                                    `).join('')}
+                                                    ${Store.account?.role === 'admin' ? `
+                                                        <div class="flex gap-2 items-center p-2 border border-dashed border-slate-800 rounded-lg">
+                                                            <input placeholder="New Chapter" class="bg-transparent text-xs flex-1 focus:outline-none text-slate-300" onchange="App.updateInput('newChapterTitle', this.value)">
+                                                            <button onclick="App.createChapter('${course.id}', '${mod.id}')" class="bg-blue-600 p-1 rounded text-white"><i data-lucide="plus" class="w-3 h-3"></i></button>
+                                                        </div>
+                                                    ` : ''}
+                                                </div>
+                                            </div>
+                                        `).join('')}
+                                        ${Store.account?.role === 'admin' ? `
+                                            <div class="mt-6 pt-6 border-t border-slate-800 flex items-center gap-4">
+                                                <i data-lucide="folder-plus" class="w-4 h-4 text-slate-500"></i>
+                                                <input placeholder="New Module Name" class="bg-slate-950 border border-slate-700 rounded px-3 py-1.5 text-sm focus:outline-none w-64 text-white" onchange="App.updateInput('newModuleTitle', this.value)">
+                                                <button onclick="App.createModule('${course.id}')" class="text-xs bg-slate-700 hover:bg-slate-600 text-white px-3 py-1.5 rounded">Add Module</button>
+                                            </div>
+                                        ` : ''}
+                                    </div>
+                                </div>
+                            `).join('')}
+                        </div>
+                    </div>
+                `,
+
+                AdminUsers: () => `
+                    <div class="p-8 max-w-6xl mx-auto h-full overflow-y-auto">
+                        <h1 class="text-2xl font-bold text-white mb-6">User Management</h1>
+                        <div class="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+                             <div class="p-4 bg-slate-800 font-bold text-sm flex justify-between">
+                                <span>All Users</span>
+                                <span class="text-slate-500 text-xs">${Store.usersList.length} total</span>
+                            </div>
+                            <div class="divide-y divide-slate-800">
+                                ${Store.usersList.map(u => `
+                                    <div class="p-4 flex justify-between items-center hover:bg-slate-800/50">
+                                        <div>
+                                            <p class="text-sm font-bold text-white">${u.email}</p>
+                                            <p class="text-xs text-slate-500 uppercase">${u.role}</p>
+                                        </div>
+                                        <div class="flex gap-2">
+                                            <button onclick='App.openModal("editUser", ${JSON.stringify(u)})' class="p-1.5 text-slate-500 hover:text-blue-400 hover:bg-slate-700 rounded"><i data-lucide="edit-3" class="w-4 h-4"></i></button>
+                                            ${u.email !== 'admin@admin.com' ? `
+                                                <button onclick="window.Firebase.deleteDoc(window.Firebase.doc(App.db, 'artifacts', '${APP_ID}', 'public', 'data', 'accounts', '${u.id}'))" class="text-slate-500 hover:text-red-400 p-1.5 rounded hover:bg-slate-700"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+                                            ` : ''}
+                                        </div>
+                                    </div>
+                                `).join('')}
+                            </div>
+                            <div class="p-4 bg-slate-800 border-t border-slate-700">
+                                <button onclick="App.openModal('addUser')" class="w-full bg-slate-700 py-2 rounded text-sm hover:bg-slate-600">Add User</button>
+                            </div>
+                        </div>
+                    </div>
+                `,
+
+                ChapterView: () => {
+                    if (!Store.activeChapterContent) return `<div class="h-full flex items-center justify-center text-blue-500">Loading content...</div>`;
+
+                    // Admin Full Screen Editing Logic
+                    const isEditingFullScreen = Store.account.role === 'admin' && !Store.adminPreviewMode;
+
+                    return `
+                    <div class="flex flex-col h-full">
+                        <div class="${Store.maximizedPanel === 'content' ? 'fixed inset-0 z-50 bg-slate-950 flex flex-col' : 'hidden'}">
+                             <div class="bg-slate-900 border-b border-slate-800 px-6 py-4 flex justify-between items-center shrink-0">
+                                <h1 class="text-xl font-bold text-white flex items-center gap-2">
+                                    ${Store.activeChapterContent.title}
+                                    ${isEditingFullScreen ? '<span class="text-xs bg-purple-600 px-2 py-0.5 rounded text-white">EDITING</span>' : ''}
+                                </h1>
+                                <div class="flex gap-3">
+                                    ${isEditingFullScreen ? `<button onclick="App.saveContent()" class="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-1.5 rounded text-sm font-medium flex items-center gap-2"><i data-lucide="save" class="w-4 h-4"></i> Save Changes</button>` : ''}
+                                    <button onclick="App.toggleMaximize('content')" class="text-slate-400 hover:text-white p-1 rounded hover:bg-slate-800"><i data-lucide="minimize-2" class="w-5 h-5"></i></button>
+                                </div>
+                            </div>
+                            
+                            ${isEditingFullScreen ? `
+                                <div class="flex-1 overflow-hidden relative">
+                                    <textarea id="content-editor-fullscreen" oninput="Store.activeChapterContent.content=this.value" class="w-full h-full bg-slate-950 text-slate-300 p-8 font-mono text-base focus:outline-none resize-none leading-relaxed custom-scrollbar max-w-5xl mx-auto">${Store.activeChapterContent.content}</textarea>
+                                </div>
+                            ` : `
+                                <div class="flex-1 overflow-y-auto p-8 max-w-5xl mx-auto w-full prose prose-invert prose-lg">${App.parseMarkdown(Store.activeChapterContent.content)}</div>
+                            `}
+                        </div>
+
+                        <div class="flex-1 flex overflow-hidden relative">
+                            <div id="split-left" style="width: 50%" class="bg-slate-900 flex flex-col border-r border-slate-800 relative">
+                                ${Store.account.role === 'admin' ? `
+                                    <div class="bg-purple-900/20 border-b border-purple-500/30 p-2 flex flex-col">
+                                        <div class="flex justify-between items-center mb-2">
+                                            <span class="text-xs text-purple-300 font-bold flex gap-2"><i data-lucide="edit-3" class="w-3 h-3"></i> ${Store.adminPreviewMode ? 'PREVIEW' : 'EDITOR'}</span>
+                                            <div class="flex gap-2">
+                                                <button onclick="Store.adminPreviewMode = !Store.adminPreviewMode; App.render()" class="p-1 bg-slate-800 rounded hover:bg-slate-700 text-white"><i data-lucide="${Store.adminPreviewMode ? 'eye-off' : 'eye'}" class="w-3 h-3"></i></button>
+                                                <button onclick="App.saveContent()" class="bg-emerald-600 text-white px-2 text-xs rounded">Save</button>
+                                            </div>
+                                        </div>
+                                        ${!Store.adminPreviewMode ? `
+                                            <div class="flex gap-1 bg-slate-900/50 p-1 rounded border border-slate-700/50 overflow-x-auto">
+                                                <button onclick="App.insertContent('\\n\\n### Header\\nText here...\\n')" class="p-1.5 text-slate-400 hover:text-white hover:bg-slate-700 rounded" title="Text"><i data-lucide="type" class="w-3 h-3"></i></button>
+                                                <label class="p-1.5 text-slate-400 hover:text-white hover:bg-slate-700 rounded cursor-pointer" title="Upload Image">
+                                                    <i data-lucide="image" class="w-3 h-3"></i> <input type="file" class="hidden" accept="image/*" onchange="App.uploadImage(this)" />
+                                                </label>
+                                                <button onclick="App.insertContent('\\n\\n<runnable>\\n// Write runnable code here\\nconsole.log(\\'Hello\\');\\n</runnable>\\n')" class="p-1.5 text-slate-400 hover:text-white hover:bg-slate-700 rounded" title="Code Block"><i data-lucide="file-code" class="w-3 h-3"></i></button>
+                                                <button onclick="App.insertContent('\\n\\n<video controls width=\\'100%\\' src=\\'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4\\'></video>\\n')" class="p-1.5 text-slate-400 hover:text-white hover:bg-slate-700 rounded" title="Video"><i data-lucide="film" class="w-3 h-3"></i></button>
+                                                <button onclick="App.insertContent('\\n\\n<iframe src=\\'https://pdfobject.com/pdf/sample.pdf\\' width=\\'100%\\' height=\\'400px\\' style=\\'border:none;\\'></iframe>\\n')" class="p-1.5 text-slate-400 hover:text-white hover:bg-slate-700 rounded" title="PDF"><i data-lucide="file-text" class="w-3 h-3"></i></button>
+                                            </div>
+                                        `: ''}
+                                    </div>
+                                ` : ''}
+                                
+                                <div class="flex-1 overflow-y-auto p-8 prose prose-invert max-w-none custom-scrollbar">
+                                    ${(Store.account.role === 'admin' && !Store.adminPreviewMode) ? `
+                                        <div class="flex justify-between items-start mb-6">
+                                            <h1 class="text-3xl font-bold text-white">${Store.activeChapterContent.title}</h1>
+                                            <button onclick="App.toggleMaximize('content')" class="text-slate-500 hover:text-white"><i data-lucide="maximize-2" class="w-4 h-4"></i></button>
+                                        </div>
+                                        <textarea id="content-editor-textarea" oninput="Store.activeChapterContent.content=this.value" class="w-full h-full bg-transparent focus:outline-none text-slate-300 font-mono text-sm min-h-[500px] resize-none">${Store.activeChapterContent.content}</textarea>
+                                    ` : `
+                                        <div class="flex justify-between items-start mb-6">
+                                            <h1 class="text-3xl font-bold text-white">${Store.activeChapterContent.title}</h1>
+                                            <button onclick="App.toggleMaximize('content')" class="text-slate-500 hover:text-white"><i data-lucide="maximize-2" class="w-4 h-4"></i></button>
+                                        </div>
+                                        ${App.parseMarkdown(Store.activeChapterContent.content)}
+                                    `}
+                                </div>
+                            </div>
+
+                            <div id="gutter" class="gutter-h flex items-center justify-center hover:bg-blue-500"><i data-lucide="grip-vertical" class="w-3 h-3 text-slate-600"></i></div>
+
+                            <div id="split-right" style="width: 50%" class="bg-slate-950 flex flex-col ${Store.maximizedPanel === 'code' ? 'fixed inset-0 z-50' : ''}">
+                                <div class="bg-slate-900 border-b border-slate-800 px-4 py-2 flex justify-between items-center shrink-0">
+                                    <div class="flex items-center gap-4">
+                                        <div class="flex items-center gap-2"><i data-lucide="code" class="text-blue-400 w-4 h-4"></i><span class="text-sm font-semibold text-slate-200">Editor</span></div>
+                                        <select onchange="Store.currentLanguage=this.value; App.setupChapterListener(Store.activeChapter.id)" class="bg-slate-800 text-xs text-white border border-slate-700 rounded px-2 py-1 focus:outline-none">
+                                            ${SUPPORTED_LANGUAGES.map(l => `<option value="${l.id}" ${Store.currentLanguage === l.id ? 'selected' : ''}>${l.name}</option>`).join('')}
+                                        </select>
+                                    </div>
+                                    <div class="flex items-center gap-2">
+                                        <button onclick="App.runCode()" class="bg-emerald-600 hover:bg-emerald-700 text-white text-xs px-3 py-1 rounded flex items-center gap-1">
+                                            <i data-lucide="play" class="w-3 h-3"></i> ${Store.isRunning ? 'Running...' : 'Run'}
+                                        </button>
+                                        <button onclick="App.toggleMaximize('code')" class="text-slate-400 hover:text-white p-1"><i data-lucide="${Store.maximizedPanel === 'code' ? 'minimize-2' : 'maximize-2'}" class="w-4 h-4"></i></button>
+                                    </div>
+                                </div>
+                                <textarea id="code-editor-textarea" class="flex-1 w-full bg-slate-950 text-slate-300 p-4 font-mono text-sm resize-none focus:outline-none leading-relaxed" spellcheck="false">${Store.editorCode}</textarea>
+                                <div class="h-1/3 border-t border-slate-800 flex flex-col bg-slate-900 shrink-0">
+                                    <div class="px-4 py-1 bg-slate-800 border-b border-slate-700 flex justify-between items-center">
+                                        <span class="text-xs font-bold text-slate-400 flex items-center gap-2"><i data-lucide="terminal" class="w-3 h-3"></i> CONSOLE</span>
+                                    </div>
+                                    <div class="flex-1 p-4 font-mono text-sm overflow-auto whitespace-pre-wrap">
+                                        ${Store.output ? `<span class="${Store.output.isError ? 'text-red-400' : 'text-emerald-400'}">${Store.output.text}</span>` : '<span class="text-slate-600 italic">Output will appear here...</span>'}
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                         <div class="h-48 border-t border-slate-800 bg-slate-900 grid grid-cols-2 gap-1 p-1 shrink-0 z-10 relative">
+                            <div class="flex flex-col border border-slate-700 rounded-lg overflow-hidden relative bg-slate-950 ${Store.maximizedPanel === 'notes' ? 'fixed inset-4 z-50 shadow-2xl' : ''}">
+                                <div class="bg-slate-800 px-3 py-2 flex justify-between items-center border-b border-slate-700">
+                                    <span class="text-xs font-bold text-slate-400 flex items-center gap-2"><i data-lucide="file-text" class="w-3 h-3"></i> NOTES</span>
+                                    <button onclick="App.toggleMaximize('notes')"><i data-lucide="${Store.maximizedPanel === 'notes' ? 'minimize-2' : 'maximize-2'}" class="w-3 h-3 text-slate-500 hover:text-white"></i></button>
+                                </div>
+                                <textarea oninput="Store.notes=this.value" class="flex-1 bg-transparent p-3 text-sm text-slate-300 resize-none focus:outline-none" placeholder="Type notes...">${Store.notes}</textarea>
+                            </div>
+
+                             <div class="flex flex-col border border-slate-700 rounded-lg overflow-hidden relative bg-slate-950 ${Store.maximizedPanel === 'canvas' ? 'fixed inset-4 z-50 shadow-2xl' : ''}">
+                                <div class="bg-slate-800 px-3 py-2 flex justify-between items-center border-b border-slate-700">
+                                    <span class="text-xs font-bold text-slate-400 flex items-center gap-2"><i data-lucide="pen-tool" class="w-3 h-3"></i> WHITEBOARD</span>
+                                    <div class="flex gap-2 items-center">
+                                        <input id="canvas-color" type="color" value="#ffffff" onchange="window.updateColor(this.value)" class="h-4 w-4 rounded bg-transparent border-0 cursor-pointer">
+                                        <button onclick="window.clearCanvas()" class="text-slate-400 hover:text-red-400"><i data-lucide="trash-2" class="w-3 h-3"></i></button>
+                                        <button onclick="App.toggleMaximize('canvas')"><i data-lucide="${Store.maximizedPanel === 'canvas' ? 'minimize-2' : 'maximize-2'}" class="w-3 h-3 text-slate-500 hover:text-white"></i></button>
+                                    </div>
+                                </div>
+                                <canvas id="whiteboard" class="flex-1 w-full bg-slate-900 cursor-crosshair touch-none"></canvas>
+                            </div>
+                         </div>
+                    </div>
+                    `;
+                },
+
+                Toasts: () => `
+                    <div class="fixed bottom-0 right-0 p-4 flex flex-col gap-2 pointer-events-none z-[100]">
+                        ${Store.toasts.map(t => `
+                            <div class="pointer-events-auto bg-${t.type === 'success' ? 'emerald' : t.type === 'error' ? 'red' : 'blue'}-600 text-white px-6 py-3 rounded-lg shadow-xl flex items-center animate-slide-up">
+                                <span>${t.msg}</span>
+                            </div>
+                        `).join('')}
+                    </div>
+                `,
+
+                Modals: () => {
+                    if (!Store.modals.active) return '';
+
+                    const ModalWrapper = (title, content) => `
+                        <div class="fixed inset-0 bg-black/50 flex items-center justify-center z-[100]" onclick="if(event.target === this) App.closeModal()">
+                            <div class="bg-slate-900 p-6 rounded-xl border border-slate-700 w-96 shadow-2xl animate-fade-in">
+                                <h3 class="text-lg font-bold text-white mb-4">${title}</h3>
+                                ${content}
+                            </div>
+                        </div>
+                    `;
+
+                    if (Store.modals.active === 'addUser') return ModalWrapper('Add New User', `
+                        <div class="space-y-4">
+                            <input oninput="App.updateInput('newUserEmail', this.value)" value="${Store.inputs.newUserEmail}" class="w-full bg-slate-950 border border-slate-700 rounded p-2 text-white" placeholder="Email">
+                            <input oninput="App.updateInput('newUserPass', this.value)" value="${Store.inputs.newUserPass}" class="w-full bg-slate-950 border border-slate-700 rounded p-2 text-white" placeholder="Password">
+                            <div class="flex gap-2 mt-4">
+                                <button onclick="App.closeModal()" class="flex-1 bg-slate-700 text-white py-2 rounded">Cancel</button>
+                                <button onclick="App.createUser()" class="flex-1 bg-blue-600 text-white py-2 rounded">Create</button>
+                            </div>
+                        </div>
+                    `);
+
+                    if (Store.modals.active === 'editUser') return ModalWrapper(`Edit ${Store.modals.data.email}`, `
+                        <div class="space-y-4">
+                             <div>
+                                <label class="text-xs font-bold text-slate-400 uppercase">Role</label>
+                                <select onchange="App.updateInput('editRole', this.value)" class="w-full bg-slate-950 border border-slate-700 rounded p-2 text-white">
+                                    <option value="user" ${Store.inputs.editRole === 'user' ? 'selected' : ''}>User</option>
+                                    <option value="admin" ${Store.inputs.editRole === 'admin' ? 'selected' : ''}>Admin</option>
+                                </select>
+                            </div>
+                            <input oninput="App.updateInput('editPass', this.value)" value="${Store.inputs.editPass}" class="w-full bg-slate-950 border border-slate-700 rounded p-2 text-white" placeholder="New Password (Optional)">
+                            <div class="flex gap-2 mt-4">
+                                <button onclick="App.closeModal()" class="flex-1 bg-slate-700 text-white py-2 rounded">Cancel</button>
+                                <button onclick="App.updateUser()" class="flex-1 bg-blue-600 text-white py-2 rounded">Update</button>
+                            </div>
+                        </div>
+                    `);
+
+                    if (Store.modals.active === 'editCourse') return ModalWrapper('Edit Course', `
+                        <div class="space-y-4">
+                            <input oninput="App.updateInput('editTitle', this.value)" value="${Store.inputs.editTitle}" class="w-full bg-slate-950 border border-slate-700 rounded p-2 text-white" placeholder="Course Title">
+                            <div class="flex gap-2 mt-4">
+                                <button onclick="App.closeModal()" class="flex-1 bg-slate-700 text-white py-2 rounded">Cancel</button>
+                                <button onclick="App.updateCourse()" class="flex-1 bg-blue-600 text-white py-2 rounded">Update</button>
+                            </div>
+                        </div>
+                    `);
+
+                    if (Store.modals.active === 'editModule') return ModalWrapper('Edit Module', `
+                        <div class="space-y-4">
+                            <input oninput="App.updateInput('editTitle', this.value)" value="${Store.inputs.editTitle}" class="w-full bg-slate-950 border border-slate-700 rounded p-2 text-white" placeholder="Module Title">
+                            <div class="flex gap-2 mt-4">
+                                <button onclick="App.closeModal()" class="flex-1 bg-slate-700 text-white py-2 rounded">Cancel</button>
+                                <button onclick="App.updateModule()" class="flex-1 bg-blue-600 text-white py-2 rounded">Update</button>
+                            </div>
+                        </div>
+                    `);
+
+                    if (Store.modals.active === 'editChapter') return ModalWrapper('Edit Chapter', `
+                        <div class="space-y-4">
+                            <input oninput="App.updateInput('editTitle', this.value)" value="${Store.inputs.editTitle}" class="w-full bg-slate-950 border border-slate-700 rounded p-2 text-white" placeholder="Chapter Title">
+                            <div class="flex gap-2 mt-4">
+                                <button onclick="App.closeModal()" class="flex-1 bg-slate-700 text-white py-2 rounded">Cancel</button>
+                                <button onclick="App.updateChapter()" class="flex-1 bg-blue-600 text-white py-2 rounded">Update</button>
+                            </div>
+                        </div>
+                    `);
+
+                    if (Store.modals.active === 'changePass') return ModalWrapper('Change Password', `
+                        <div class="space-y-4">
+                            <input type="password" oninput="App.updateInput('editPass', this.value)" value="${Store.inputs.editPass}" class="w-full bg-slate-950 border border-slate-700 rounded p-2 text-white" placeholder="New Password">
+                            <div class="flex gap-2 mt-4">
+                                <button onclick="App.closeModal()" class="flex-1 bg-slate-700 text-white py-2 rounded">Cancel</button>
+                                <button onclick="App.changePassword()" class="flex-1 bg-blue-600 text-white py-2 rounded">Save</button>
+                            </div>
+                        </div>
+                    `);
+
+                    return '';
+                }
+            },
+
+            // --- Parsers ---
+            parseMarkdown: (text) => {
+                if (!text) return '';
+                let html = text;
+
+                // 1. Assets (Images) - Replace asset reference with base64 data
+                if (Store.activeChapterContent?.assets) {
+                    html = html.replace(/!\[(.*?)\]\(asset:(.*?)\)/g, (match, alt, key) => {
+                        const src = Store.activeChapterContent.assets[key.trim()];
+                        return src ? `<img src="${src}" alt="${alt}" class="rounded-lg my-4 max-h-96 w-full object-contain border border-slate-700 bg-slate-950">` : `<span class="text-red-500">Image not found: ${key}</span>`;
+                    });
+                }
+
+                // 2. Runnable Blocks (Multiline replacement)
+                html = html.replace(/<runnable>([\s\S]*?)<\/runnable>/g, (match, code) => {
+                    const cleanCode = code.trim();
+                    const encoded = encodeURIComponent(cleanCode);
+                    return `
+                        <div class="my-6 border border-slate-700 rounded-lg overflow-hidden bg-slate-950 shadow-md">
+                            <div class="bg-slate-800 px-4 py-2 flex justify-between items-center border-b border-slate-700">
+                                <span class="text-xs font-bold text-emerald-400 flex items-center gap-2"><i data-lucide="terminal" class="w-3 h-3"></i> Code Snippet</span>
+                                <button onclick="App.loadCodeToEditor('${encoded}')" class="bg-blue-600 hover:bg-blue-700 text-white text-xs px-3 py-1 rounded flex items-center gap-1 transition-colors">
+                                    <i data-lucide="play-circle" class="w-3 h-3"></i> Load & Run
+                                </button>
+                            </div>
+                            <pre class="p-4 text-sm font-mono text-slate-300 overflow-x-auto bg-slate-950/50"><code>${cleanCode}</code></pre>
+                        </div>`;
+                });
+
+                // 3. Other Block Replacements
+                html = html.replace(/<video (.*?)><\/video>/g, '<div class="my-4"><video $1></video></div>');
+                html = html.replace(/<iframe (.*?)><\/iframe>/g, '<div class="my-4"><iframe $1></iframe></div>');
+
+                // 4. Line-based formatting
+                // We split by newline to handle simple markdown elements, but skip lines that look like HTML tags we just inserted
+                return html.split('\n').map(line => {
+                    const trimmed = line.trim();
+                    if (trimmed.startsWith('<div') || trimmed.startsWith('<img') || trimmed.startsWith('<pre') || trimmed.startsWith('</div>') || trimmed.startsWith('</pre>')) return line;
+
+                    if (line.startsWith('### ')) return `<h3 class="text-xl font-semibold text-blue-400 mt-6 mb-2">${line.replace('### ', '')}</h3>`;
+                    if (line.trim() === '') return '<br>';
+
+                    // Legacy image fallback (if not using asset system)
+                    if (line.startsWith('![') && line.includes('](') && !line.includes('asset:')) {
+                        const url = line.match(/\((.*?)\)/)?.[1];
+                        return url ? `<img src="${url}" class="rounded-lg my-4 max-h-96 border border-slate-700 bg-slate-950">` : '';
+                    }
+
+                    return `<p class="text-slate-300 leading-relaxed mb-2 min-h-[1rem]">${line}</p>`;
+                }).join('');
+            }
+        };
+
+        window.addEventListener('firebase-ready', () => {
+            App.init();
+        });
+
+        window.App = App;
+        window.Store = Store;
+
+    </script>
+</body>
+
+</html>
